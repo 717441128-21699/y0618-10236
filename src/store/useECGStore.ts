@@ -70,6 +70,8 @@ export const useECGStore = create<ECGState>((set, get) => ({
       zoomLevel: 1,
       annotations: [],
       error: null,
+      leadCompareResults: [],
+      showLeadComparison: false,
     });
     setTimeout(() => get().runAnalysis(), 50);
   },

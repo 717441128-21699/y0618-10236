@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useECGStore } from '@/store/useECGStore';
-import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2, FileSpreadsheet, FileJson, ChevronDown } from 'lucide-react';
-import { exportSummaryCSV, exportBatchDetailCSV, exportAnalysisCSV } from '@/utils/fileIO/parsers';
+import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2, FileSpreadsheet, FileJson, ChevronDown, AlertOctagon } from 'lucide-react';
+import { exportSummaryCSV, exportBatchDetailCSV, exportAnalysisCSV, exportFailureLogCSV } from '@/utils/fileIO/parsers';
 import { getRhythmLabel, getRhythmColor } from '@/utils/signal/rhythmClassifier';
 import { Link } from 'react-router-dom';
 
@@ -10,6 +10,23 @@ export default function BatchProcessor() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
+
+  const handleExportFailureLog = () => {
+    if (batchResults.length === 0) return;
+    const csv = exportFailureLogCSV(batchResults.map(b => ({
+      fileName: b.fileName,
+      status: b.status,
+      error: b.error,
+    })));
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ecg_batch_failure_log.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExportMenu(false);
+  };
 
   const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -158,7 +175,7 @@ export default function BatchProcessor() {
                   <Play size={14} />
                   {isProcessing ? '处理中...' : '开始批量分析'}
                 </button>
-                {completedCount > 0 && (
+                {batchResults.length > 0 && (
                   <div className="relative">
                     <button
                       onClick={() => setShowExportMenu(!showExportMenu)}
@@ -172,24 +189,48 @@ export default function BatchProcessor() {
                         <div className="absolute right-0 mt-2 w-64 ecg-card z-20 py-1 overflow-hidden">
                           <button
                             onClick={handleExportSummaryCSV}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-ecg-cyan transition"
+                            disabled={completedCount === 0}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition disabled:opacity-40 ${
+                              completedCount > 0 ? 'text-slate-300 hover:bg-ecg-bg hover:text-ecg-cyan' : 'text-slate-600 cursor-not-allowed'
+                            }`}
                           >
                             <FileSpreadsheet size={14} />
                             汇总CSV（关键指标+分段摘要+异常）
                           </button>
                           <button
                             onClick={handleExportDetailCSV}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-violet-400 transition"
+                            disabled={batchResults.filter(b => b.result || b.error).length === 0}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition disabled:opacity-40 ${
+                              (completedCount > 0 || batchResults.some(b => b.status === 'error')) 
+                                ? 'text-slate-300 hover:bg-ecg-bg hover:text-violet-400' 
+                                : 'text-slate-600 cursor-not-allowed'
+                            }`}
                           >
                             <FileSpreadsheet size={14} />
                             研究报告CSV（汇总+全部分段明细）
                           </button>
                           <button
                             onClick={handleExportPerFileCSV}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-emerald-400 transition"
+                            disabled={completedCount === 0}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition disabled:opacity-40 ${
+                              completedCount > 0 ? 'text-slate-300 hover:bg-ecg-bg hover:text-emerald-400' : 'text-slate-600 cursor-not-allowed'
+                            }`}
                           >
                             <FileJson size={14} />
                             逐文件CSV（每个文件单独导出）
+                          </button>
+                          <div className="h-px bg-ecg-border/30 my-1" />
+                          <button
+                            onClick={handleExportFailureLog}
+                            disabled={!batchResults.some(b => b.status === 'error')}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition disabled:opacity-40 ${
+                              batchResults.some(b => b.status === 'error') 
+                                ? 'text-slate-300 hover:bg-ecg-bg hover:text-rose-400' 
+                                : 'text-slate-600 cursor-not-allowed'
+                            }`}
+                          >
+                            <AlertOctagon size={14} />
+                            失败清单CSV（错误原因汇总）
                           </button>
                         </div>
                       </>

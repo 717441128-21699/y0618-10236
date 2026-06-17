@@ -143,8 +143,48 @@ function detectAnomalies(result: AnalysisResult): string {
   return issues.join('; ') || '无明显异常';
 }
 
+interface SegmentTimeRange {
+  startSample: number;
+  endSample: number;
+  startSec: number;
+  endSec: number;
+  startRRIdx: number;
+  endRRIdx: number;
+  beatCount: number;
+}
+
+function getSegmentTimeRange(
+  seg: RhythmSegment,
+  rPeaks: number[],
+  sampleRate: number
+): SegmentTimeRange {
+  const rrLen = Math.max(0, rPeaks.length - 1);
+  const si = Math.max(0, Math.min(seg.startIndex, rrLen));
+  const ei = Math.max(si, Math.min(seg.endIndex, rrLen));
+  const peakStart = rPeaks[si] ?? 0;
+  const peakEndIdx = Math.min(ei + 1, rPeaks.length - 1);
+  const peakEnd = rPeaks[peakEndIdx] ?? rPeaks[rPeaks.length - 1] ?? peakStart;
+  return {
+    startSample: peakStart,
+    endSample: peakEnd,
+    startSec: peakStart / sampleRate,
+    endSec: peakEnd / sampleRate,
+    startRRIdx: si,
+    endRRIdx: ei,
+    beatCount: ei - si + 1,
+  };
+}
+
+function formatSec(sec: number): string {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = (sec % 60).toFixed(2);
+  return `${m}:${s.padStart(5, '0')}`;
+}
+
 export function exportAnalysisCSV(signal: ECGSignal, result: AnalysisResult, leadName: string = 'I'): string {
   const sr = signal.sampleRate;
+  const rPeaks = result.rPeaks;
   const lines: string[] = [];
 
   lines.push('=== 总体指标 ===');
@@ -181,20 +221,23 @@ export function exportAnalysisCSV(signal: ECGSignal, result: AnalysisResult, lea
 
   lines.push('=== 节律分段明细 ===');
   lines.push([
-    '分段序号', '起始样本', '结束样本', '起始时间', '结束时间',
-    '分段类型', '分段类型编码', '持续心搏数',
+    '分段序号', '起始样本点', '结束样本点', '起始时间', '结束时间',
+    '起始RR索引', '结束RR索引', '持续心搏数',
+    '分段类型', '分段类型编码',
   ].join(','));
   result.rhythmClassification.segments.forEach((seg, idx) => {
-    const beatCount = seg.endIndex - seg.startIndex + 1;
+    const t = getSegmentTimeRange(seg, rPeaks, sr);
     lines.push([
       idx + 1,
-      seg.startIndex,
-      seg.endIndex,
-      formatTime(seg.startIndex, sr),
-      formatTime(seg.endIndex, sr),
+      t.startSample,
+      t.endSample,
+      formatSec(t.startSec),
+      formatSec(t.endSec),
+      t.startRRIdx,
+      t.endRRIdx,
+      t.beatCount,
       csvEscape(getRhythmLabel(seg.type)),
       seg.type,
-      beatCount,
     ].join(','));
   });
   lines.push('');
@@ -242,7 +285,7 @@ export function exportSummaryCSV(results: Array<{ fileName: string; result: Anal
   return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
 }
 
-export function exportBatchDetailCSV(results: Array<{ fileName: string; result: AnalysisResult; error?: string }>): string {
+export function exportBatchDetailCSV(results: Array<{ fileName: string; result?: AnalysisResult | null; error?: string; status?: string }>): string {
   const lines: string[] = [];
 
   lines.push('=== 数据集汇总 ===');
@@ -250,13 +293,14 @@ export function exportBatchDetailCSV(results: Array<{ fileName: string; result: 
     '文件名', '状态', '心率(bpm)', '总体心律', '置信度',
     'SDNN(ms)', 'QRS(ms)', 'QTc(ms)', '分段数', '异常标记', '错误信息',
   ].join(','));
-  results.forEach(({ fileName, result, error }) => {
-    if (error) {
-      lines.push([csvEscape(fileName), 'error', '', '', '', '', '', '', '', '', csvEscape(error)].join(','));
+  results.forEach(({ fileName, result, error, status }) => {
+    const s = status || (error ? 'error' : (result ? 'completed' : 'pending'));
+    if (s === 'error' || error) {
+      lines.push([csvEscape(fileName), s, '', '', '', '', '', '', '', '', csvEscape(error || '未知错误')].join(','));
     } else if (result) {
       lines.push([
         csvEscape(fileName),
-        'completed',
+        s,
         result.heartRate.toFixed(1),
         csvEscape(getRhythmLabel(result.rhythmClassification.type)),
         result.rhythmClassification.confidence.toFixed(2),
@@ -267,6 +311,8 @@ export function exportBatchDetailCSV(results: Array<{ fileName: string; result: 
         csvEscape(detectAnomalies(result)),
         '',
       ].join(','));
+    } else {
+      lines.push([csvEscape(fileName), s, '', '', '', '', '', '', '', '', ''].join(','));
     }
   });
   lines.push('');
@@ -274,25 +320,54 @@ export function exportBatchDetailCSV(results: Array<{ fileName: string; result: 
 
   lines.push('=== 各文件节律分段明细 ===');
   lines.push([
-    '文件名', '分段序号', '起始样本', '结束样本',
+    '文件名', '分段序号', '起始样本点', '结束样本点',
+    '起始时间', '结束时间', '起始RR索引', '结束RR索引',
     '分段类型', '类型编码', '心搏数',
   ].join(','));
   results.forEach(({ fileName, result }) => {
     if (!result) return;
+    const sr = 250;
     result.rhythmClassification.segments.forEach((seg, idx) => {
+      const t = getSegmentTimeRange(seg, result.rPeaks, sr);
       lines.push([
         csvEscape(fileName),
         idx + 1,
-        seg.startIndex,
-        seg.endIndex,
+        t.startSample,
+        t.endSample,
+        formatSec(t.startSec),
+        formatSec(t.endSec),
+        t.startRRIdx,
+        t.endRRIdx,
         csvEscape(getRhythmLabel(seg.type)),
         seg.type,
-        seg.endIndex - seg.startIndex + 1,
+        t.beatCount,
       ].join(','));
     });
   });
 
   return lines.join('\n');
+}
+
+export function exportFailureLogCSV(results: Array<{ fileName: string; status: string; error?: string }>): string {
+  const headers = ['序号', '文件名', '处理状态', '失败原因', '处理时间'];
+  const rows: string[][] = [];
+  let idx = 0;
+  results.forEach((r) => {
+    if (r.status === 'error' || r.error) {
+      idx++;
+      rows.push([
+        String(idx),
+        csvEscape(r.fileName),
+        r.status,
+        csvEscape(r.error || '未知错误'),
+        new Date().toLocaleString('zh-CN'),
+      ]);
+    }
+  });
+  if (rows.length === 0) {
+    rows.push(['0', '(无失败文件)', '', '', new Date().toLocaleString('zh-CN')]);
+  }
+  return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
 }
 
 export function exportLeadComparisonCSV(signal: ECGSignal, leadResults: Array<{ leadIndex: number; leadName: string; result: AnalysisResult }>): string {

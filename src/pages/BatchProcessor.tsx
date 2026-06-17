@@ -1,15 +1,19 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { useECGStore } from '@/store/useECGStore';
-import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2, FileSpreadsheet, FileJson, ChevronDown, AlertOctagon } from 'lucide-react';
-import { exportSummaryCSV, exportBatchDetailCSV, exportAnalysisCSV, exportFailureLogCSV } from '@/utils/fileIO/parsers';
+import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2, FileSpreadsheet, FileJson, ChevronDown, AlertOctagon, Gauge, ShieldCheck, ShieldAlert, ShieldX } from 'lucide-react';
+import { 
+  exportSummaryCSV, exportBatchDetailCSV, exportAnalysisCSV, exportFailureLogCSV,
+  exportDatasetQCReport, evaluateFileQC, scoreColor, scoreBadge
+} from '@/utils/fileIO/parsers';
 import { getRhythmLabel, getRhythmColor } from '@/utils/signal/rhythmClassifier';
 import { Link } from 'react-router-dom';
 
 export default function BatchProcessor() {
-  const { batchResults, addBatchFiles, processBatch, clearBatch, batchFiles } = useECGStore();
+  const { batchResults, addBatchFiles, processBatch, clearBatch, batchFiles, batchSignals } = useECGStore();
   const [isProcessing, setIsProcessing] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [showQCPanel, setShowQCPanel] = useState(true);
 
   const handleExportFailureLog = () => {
     if (batchResults.length === 0) return;
@@ -27,6 +31,47 @@ export default function BatchProcessor() {
     URL.revokeObjectURL(url);
     setShowExportMenu(false);
   };
+
+  const handleExportQCReport = () => {
+    if (batchResults.length === 0) return;
+    const csv = exportDatasetQCReport(
+      batchResults.map(b => ({
+        fileName: b.fileName,
+        status: b.status,
+        result: b.result,
+        error: b.error,
+      })),
+      batchSignals
+    );
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ecg_dataset_qc_report.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExportMenu(false);
+  };
+
+  const qcSummary = useMemo(() => {
+    const qcList = batchResults.map(b => 
+      evaluateFileQC(
+        { fileName: b.fileName, status: b.status, result: b.result, error: b.error },
+        batchSignals.get(b.fileName) || batchSignals.get(b.id)
+      )
+    );
+    const total = qcList.length;
+    const included = qcList.filter(q => q.includeInStudy).length;
+    const failed = qcList.filter(q => q.status === 'error').length;
+    const avgScore = total > 0
+      ? Math.round(qcList
+          .filter(q => q.qualityScore !== undefined)
+          .reduce((s, q) => s + (q.qualityScore || 0), 0) / Math.max(1, total - failed))
+      : 0;
+    const lowQualityCount = qcList.filter(q => q.qualityScore !== undefined && q.qualityScore < 55).length;
+    const passRate = total > 0 ? (included / total) * 100 : 0;
+    return { qcList, total, included, failed, avgScore, lowQualityCount, passRate };
+  }, [batchResults, batchSignals]);
 
   const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -155,6 +200,128 @@ export default function BatchProcessor() {
             </div>
           </div>
 
+          {qcSummary.total > 0 && (
+            <div className="ecg-card p-4 overflow-hidden">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <Gauge size={16} className="text-ecg-cyan" />
+                  <h3 className="text-sm font-semibold text-slate-200">数据集质控总览</h3>
+                </div>
+                <button
+                  onClick={() => setShowQCPanel(!showQCPanel)}
+                  className="text-[10px] text-slate-500 hover:text-slate-300 transition"
+                >
+                  {showQCPanel ? '收起' : '展开'}
+                </button>
+              </div>
+
+              {showQCPanel && (
+                <>
+                  <div className="grid grid-cols-5 gap-3 mb-4">
+                    <div className="bg-ecg-bg/60 rounded-lg p-3 text-center border border-ecg-border/20">
+                      <div className="text-[10px] text-slate-500 mb-1">建议纳入研究</div>
+                      <div className="text-2xl font-bold font-mono" style={{ color: qcSummary.passRate >= 70 ? '#10B981' : qcSummary.passRate >= 40 ? '#F59E0B' : '#EF4444' }}>
+                        {qcSummary.included}/{qcSummary.total}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        通过率 {qcSummary.passRate.toFixed(0)}%
+                      </div>
+                    </div>
+                    <div className="bg-ecg-bg/60 rounded-lg p-3 text-center border border-ecg-border/20">
+                      <div className="text-[10px] text-slate-500 mb-1">平均质量评分</div>
+                      <div className="text-2xl font-bold font-mono" style={{ color: scoreColor(qcSummary.avgScore) }}>
+                        {qcSummary.avgScore}
+                      </div>
+                      <div className="text-[10px] mt-0.5" style={{ color: scoreColor(qcSummary.avgScore) }}>
+                        {scoreBadge(qcSummary.avgScore)}
+                      </div>
+                    </div>
+                    <div className="bg-ecg-bg/60 rounded-lg p-3 text-center border border-ecg-border/20">
+                      <div className="text-[10px] text-slate-500 mb-1 flex items-center justify-center gap-0.5">
+                        <ShieldCheck size={10} className="text-emerald-400" /> 可用
+                      </div>
+                      <div className="text-2xl font-bold font-mono text-emerald-400">
+                        {qcSummary.included}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        建议纳入
+                      </div>
+                    </div>
+                    <div className="bg-ecg-bg/60 rounded-lg p-3 text-center border border-ecg-border/20">
+                      <div className="text-[10px] text-slate-500 mb-1 flex items-center justify-center gap-0.5">
+                        <ShieldAlert size={10} className="text-amber-400" /> 低质量
+                      </div>
+                      <div className="text-2xl font-bold font-mono text-amber-400">
+                        {qcSummary.lowQualityCount}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        评分 &lt; 55
+                      </div>
+                    </div>
+                    <div className="bg-ecg-bg/60 rounded-lg p-3 text-center border border-ecg-border/20">
+                      <div className="text-[10px] text-slate-500 mb-1 flex items-center justify-center gap-0.5">
+                        <ShieldX size={10} className="text-rose-400" /> 失败
+                      </div>
+                      <div className="text-2xl font-bold font-mono text-rose-400">
+                        {qcSummary.failed}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        解析/分析失败
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-ecg-border/30 max-h-44 overflow-y-auto">
+                    <table className="w-full text-[10px]">
+                      <thead className="bg-ecg-bg/80 text-slate-400 sticky top-0">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left font-medium">文件名</th>
+                          <th className="py-1.5 px-2 text-center font-medium">质量分</th>
+                          <th className="py-1.5 px-2 text-center font-medium">等级</th>
+                          <th className="py-1.5 px-2 text-center font-medium">低质量导联</th>
+                          <th className="py-1.5 px-2 text-center font-medium">推荐导联</th>
+                          <th className="py-1.5 px-2 text-center font-medium">纳入建议</th>
+                          <th className="py-1.5 px-2 text-left font-medium">备注</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {qcSummary.qcList.map((q, idx) => (
+                          <tr key={idx} className="border-t border-ecg-border/20 hover:bg-ecg-bg/40">
+                            <td className="py-1.5 px-2 font-mono text-slate-300 truncate max-w-[200px]">{q.fileName}</td>
+                            <td className="py-1.5 px-2 text-center font-mono" style={{ color: scoreColor(q.qualityScore ?? 0) }}>
+                              {q.qualityScore ?? '--'}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              {q.qualityLevel ? (
+                                <span className="px-1.5 py-0.5 rounded" style={{ background: scoreColor(q.qualityScore ?? 0) + '18', color: scoreColor(q.qualityScore ?? 0) }}>
+                                  {q.qualityLevel}
+                                </span>
+                              ) : <span className="text-slate-500">--</span>}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-mono text-slate-400">
+                              {q.lowQualityLeadCount > 0 ? <span className="text-amber-400">{q.lowQualityLeadCount}</span> : '0'}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-mono text-cyan-400">{q.recommendedLead || '--'}</td>
+                            <td className="py-1.5 px-2 text-center">
+                              {q.includeInStudy ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">建议纳入</span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400">不建议</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 text-slate-500 max-w-[200px] truncate" title={q.includeReason}>
+                              {q.includeReason}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="ecg-card p-5 flex-1 flex flex-col min-h-0">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
@@ -231,6 +398,19 @@ export default function BatchProcessor() {
                           >
                             <AlertOctagon size={14} />
                             失败清单CSV（错误原因汇总）
+                          </button>
+                          <div className="h-px bg-ecg-border/30 my-1" />
+                          <button
+                            onClick={handleExportQCReport}
+                            disabled={batchResults.filter(b => b.status !== 'pending').length === 0}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition disabled:opacity-40 ${
+                              batchResults.filter(b => b.status !== 'pending').length > 0 
+                                ? 'text-slate-300 hover:bg-ecg-bg hover:text-cyan-300' 
+                                : 'text-slate-600 cursor-not-allowed'
+                            }`}
+                          >
+                            <ShieldCheck size={14} />
+                            数据集质控报告（纳入建议+评分）
                           </button>
                         </div>
                       </>

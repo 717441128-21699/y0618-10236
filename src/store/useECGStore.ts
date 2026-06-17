@@ -20,10 +20,12 @@ interface ECGState {
   annotations: RhythmSegment[];
   batchResults: BatchFileResult[];
   batchFiles: Map<string, File>;
+  batchSignals: Map<string, ECGSignal>;
   cursorPosition: number | null;
   leadCompareResults: LeadCompareResult[];
   isComparingLeads: boolean;
   showLeadComparison: boolean;
+  lastAnalysisLeadIndex: number;
 
   setSignal: (signal: ECGSignal) => void;
   setLead: (index: number) => void;
@@ -54,10 +56,12 @@ export const useECGStore = create<ECGState>((set, get) => ({
   annotations: [],
   batchResults: [],
   batchFiles: new Map(),
+  batchSignals: new Map(),
   cursorPosition: null,
   leadCompareResults: [],
   isComparingLeads: false,
   showLeadComparison: false,
+  lastAnalysisLeadIndex: -1,
 
   setSignal: (signal) => {
     const totalSamples = signal.leads[0]?.samples.length || 0;
@@ -72,12 +76,13 @@ export const useECGStore = create<ECGState>((set, get) => ({
       error: null,
       leadCompareResults: [],
       showLeadComparison: false,
+      lastAnalysisLeadIndex: -1,
     });
     setTimeout(() => get().runAnalysis(), 50);
   },
 
   setLead: (index) => {
-    set({ currentLeadIndex: index });
+    set({ currentLeadIndex: index, leadCompareResults: [], showLeadComparison: false });
     setTimeout(() => get().runAnalysis(), 0);
   },
 
@@ -104,7 +109,46 @@ export const useECGStore = create<ECGState>((set, get) => ({
     try {
       await new Promise(r => setTimeout(r, 100));
       const result = analyzeSignal(state.currentSignal, state.currentLeadIndex);
-      set({ currentResult: result, annotations: result.rhythmClassification.segments });
+      
+      const leadChanged = state.lastAnalysisLeadIndex !== state.currentLeadIndex;
+      const annotationsEmpty = state.annotations.length === 0;
+      const isFirstAnalysis = state.lastAnalysisLeadIndex === -1;
+      
+      let finalAnnotations = state.annotations;
+      let finalResult = result;
+      
+      if (leadChanged || annotationsEmpty || isFirstAnalysis) {
+        finalAnnotations = result.rhythmClassification.segments;
+        finalResult = result;
+      } else {
+        const typeCounts: Record<string, number> = {};
+        let maxCount = 0;
+        let maxType = state.annotations[0]?.type || 'normal';
+        state.annotations.forEach(seg => {
+          typeCounts[seg.type] = (typeCounts[seg.type] || 0) + 1;
+          if (typeCounts[seg.type] > maxCount) {
+            maxCount = typeCounts[seg.type];
+            maxType = seg.type;
+          }
+        });
+        const total = state.annotations.reduce((s, a) => s + (a.endIndex - a.startIndex + 1), 0) || 1;
+        const confidence = maxCount / total;
+        finalResult = {
+          ...result,
+          rhythmClassification: {
+            type: maxType,
+            confidence,
+            segments: [...state.annotations],
+          }
+        };
+        finalAnnotations = state.annotations;
+      }
+      
+      set({ 
+        currentResult: finalResult, 
+        annotations: finalAnnotations,
+        lastAnalysisLeadIndex: state.currentLeadIndex,
+      });
     } catch (err: any) {
       set({ error: err.message || '分析失败' });
     } finally {
@@ -214,7 +258,11 @@ export const useECGStore = create<ECGState>((set, get) => ({
         
         const signal = await importECGFile(file, 250);
         
+        const newSignals = new Map(get().batchSignals);
+        newSignals.set(item.id, signal);
+        newSignals.set(item.fileName, signal);
         set({
+          batchSignals: newSignals,
           batchResults: get().batchResults.map((b, idx) =>
             idx === i ? { ...b, progress: 50 } : b
           ),
@@ -237,7 +285,7 @@ export const useECGStore = create<ECGState>((set, get) => ({
     }
   },
 
-  clearBatch: () => set({ batchResults: [], batchFiles: new Map() }),
+  clearBatch: () => set({ batchResults: [], batchFiles: new Map(), batchSignals: new Map() }),
 
   loadDemo: (type = 'normal') => {
     let signal: ECGSignal;

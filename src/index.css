@@ -1,0 +1,108 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: #0A0F1C;
+  color: #E2E8F0;
+  font-family: 'Noto Sans SC', system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0F172A;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+@layer components {
+  .ecg-card {
+    @apply bg-ecg-card/60 backdrop-blur-sm border border-ecg-border/50 rounded-xl;
+  }
+  .ecg-card-hover {
+    @apply hover:border-ecg-cyan/40 hover:bg-ecg-card/80 transition-all duration-300;
+  }
+  .ecg-btn {
+    @apply px-4 py-2 rounded-lg font-medium transition-all duration-200 border border-transparent;
+  }
+  .ecg-btn-primary {
+    @apply ecg-btn bg-ecg-cyan text-white hover:bg-cyan-400 hover:shadow-lg hover:shadow-cyan-500/20;
+  }
+  .ecg-btn-secondary {
+    @apply ecg-btn bg-ecg-card text-slate-200 border-ecg-border hover:bg-slate-700;
+  }
+  .ecg-input {
+    @apply w-full bg-ecg-bg border border-ecg-border rounded-lg px-3 py-2 text-slate-200
+           focus:outline-none focus:border-ecg-cyan focus:ring-1 focus:ring-ecg-cyan/30
+           placeholder:text-slate-500;
+  }
+  .ecg-label {
+    @apply text-sm text-slate-400 mb-1.5 block;
+  }
+  .ecg-badge {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium;
+  }
+  .ecg-divider {
+    @apply h-px bg-gradient-to-r from-transparent via-ecg-border to-transparent my-4;
+  }
+}
+
+.ecg-grid-bg {
+  background-image:
+    linear-gradient(rgba(6, 182, 212, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(6, 182, 212, 0.05) 1px, transparent 1px),
+    linear-gradient(rgba(6, 182, 212, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(6, 182, 212, 0.12) 1px, transparent 1px);
+  background-size: 4px 4px, 4px 4px, 20px 20px, 20px 20px;
+}
+
+.glass-panel {
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.7) 0%, rgba(15, 23, 42, 0.8) 100%);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.gradient-text {
+  background: linear-gradient(135deg, #06B6D4 0%, #A855F7 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.scanline::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(6, 182, 212, 0.1), transparent);
+  animation: scan 3s linear infinite;
+  pointer-events: none;
+}

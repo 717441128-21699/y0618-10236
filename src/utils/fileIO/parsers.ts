@@ -1,4 +1,5 @@
-import type { ECGSignal, LeadData } from '@/types/ecg';
+import type { ECGSignal, LeadData, AnalysisResult, BatchFileResult, RhythmSegment, RhythmType } from '@/types/ecg';
+import { getRhythmLabel } from '@/utils/signal/rhythmClassifier';
 
 export function parseCSV(text: string, fileName: string, sampleRate: number = 250): ECGSignal {
   const lines = text.trim().split(/\r?\n/);
@@ -100,17 +101,67 @@ export function exportAnalysisJSON(signal: ECGSignal, result: any): string {
   }, null, 2);
 }
 
-export function exportSummaryCSV(results: Array<{ fileName: string; result: any }>): string {
-  const headers = [
-    '文件名', '心率(bpm)', '平均RR(ms)', 'SDNN(ms)', 'RMSSD(ms)', 'pNN50(%)',
-    '总功率(ms²)', 'LF(ms²)', 'HF(ms²)', 'LF/HF',
-    'PR间期(ms)', 'QRS时限(ms)', 'QT间期(ms)', 'QTc(ms)',
-    '心律类型', '置信度',
-  ];
-  
-  const rows = results.map(({ fileName, result }) => [
-    fileName,
+function csvEscape(value: any): string {
+  if (value === null || value === undefined) return '';
+  const s = String(value);
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function formatTime(sampleIdx: number, sampleRate: number): string {
+  const sec = sampleIdx / sampleRate;
+  const m = Math.floor(sec / 60);
+  const s = (sec % 60).toFixed(2);
+  return `${m}:${s.padStart(5, '0')}`;
+}
+
+function summarizeSegments(segments: RhythmSegment[], sampleRate: number): string {
+  const counts: Record<string, number> = {};
+  for (const seg of segments) {
+    const key = getRhythmLabel(seg.type);
+    counts[key] = (counts[key] || 0) + (seg.endIndex - seg.startIndex + 1);
+  }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  return Object.entries(counts)
+    .map(([k, v]) => `${k}:${((v / total) * 100).toFixed(1)}%`)
+    .join('; ');
+}
+
+function detectAnomalies(result: AnalysisResult): string {
+  const issues: string[] = [];
+  if (result.rPeaks.length < 5) issues.push('R波数量过少(<5)');
+  if (result.heartRate < 40) issues.push('心率过缓(<40bpm)');
+  if (result.heartRate > 160) issues.push('心率过速(>160bpm)');
+  if (result.hrvTimeDomain.sdnn > 300) issues.push('SDNN异常偏高(>300ms)');
+  if (result.hrvTimeDomain.rmssd > 200) issues.push('RMSSD异常偏高(>200ms)');
+  if (result.waveformMeasurements.qrsDuration > 180) issues.push('QRS过宽(>180ms)');
+  if (result.waveformMeasurements.qtc > 500) issues.push('QTc延长(>500ms)');
+  const hasIrregular = result.rhythmClassification.segments.some(s => s.type === 'irregular');
+  if (hasIrregular) issues.push('含心律不齐段');
+  return issues.join('; ') || '无明显异常';
+}
+
+export function exportAnalysisCSV(signal: ECGSignal, result: AnalysisResult, leadName: string = 'I'): string {
+  const sr = signal.sampleRate;
+  const lines: string[] = [];
+
+  lines.push('=== 总体指标 ===');
+  lines.push([
+    '导联', '文件名', '采样率', '时长(s)', '心率(bpm)', 'R波数',
+    'MeanRR(ms)', 'SDNN(ms)', 'RMSSD(ms)', 'pNN50(%)',
+    'TotalPower(ms²)', 'LF(ms²)', 'HF(ms²)', 'LF/HF',
+    'PR(ms)', 'QRS(ms)', 'QT(ms)', 'QTc(ms)',
+    '总体心律', '置信度',
+  ].join(','));
+  lines.push([
+    csvEscape(leadName),
+    csvEscape(signal.fileName),
+    sr,
+    signal.duration.toFixed(1),
     result.heartRate.toFixed(1),
+    result.rPeaks.length,
     result.hrvTimeDomain.meanRR.toFixed(1),
     result.hrvTimeDomain.sdnn.toFixed(1),
     result.hrvTimeDomain.rmssd.toFixed(1),
@@ -123,9 +174,144 @@ export function exportSummaryCSV(results: Array<{ fileName: string; result: any 
     result.waveformMeasurements.qrsDuration.toFixed(1),
     result.waveformMeasurements.qtInterval.toFixed(1),
     result.waveformMeasurements.qtc.toFixed(1),
-    result.rhythmClassification.type,
+    csvEscape(getRhythmLabel(result.rhythmClassification.type)),
     result.rhythmClassification.confidence.toFixed(2),
+  ].join(','));
+  lines.push('');
+
+  lines.push('=== 节律分段明细 ===');
+  lines.push([
+    '分段序号', '起始样本', '结束样本', '起始时间', '结束时间',
+    '分段类型', '分段类型编码', '持续心搏数',
+  ].join(','));
+  result.rhythmClassification.segments.forEach((seg, idx) => {
+    const beatCount = seg.endIndex - seg.startIndex + 1;
+    lines.push([
+      idx + 1,
+      seg.startIndex,
+      seg.endIndex,
+      formatTime(seg.startIndex, sr),
+      formatTime(seg.endIndex, sr),
+      csvEscape(getRhythmLabel(seg.type)),
+      seg.type,
+      beatCount,
+    ].join(','));
+  });
+  lines.push('');
+
+  lines.push('=== RR间期序列(前200个) ===');
+  lines.push('序号,RR间期(ms),心率(bpm)');
+  result.rrIntervals.slice(0, 200).forEach((rr, idx) => {
+    const hr = rr > 0 ? 60000 / rr : 0;
+    lines.push([idx + 1, rr.toFixed(1), hr.toFixed(1)].join(','));
+  });
+
+  return lines.join('\n');
+}
+
+export function exportSummaryCSV(results: Array<{ fileName: string; result: AnalysisResult }>): string {
+  const headers = [
+    '文件名', '心率(bpm)', 'R波数', '平均RR(ms)', 'SDNN(ms)', 'RMSSD(ms)', 'pNN50(%)',
+    '总功率(ms²)', 'LF(ms²)', 'HF(ms²)', 'LF/HF',
+    'PR间期(ms)', 'QRS时限(ms)', 'QT间期(ms)', 'QTc(ms)',
+    '心律类型', '置信度', '分段摘要', '异常标记',
+  ];
+
+  const rows = results.map(({ fileName, result }) => [
+    csvEscape(fileName),
+    result.heartRate.toFixed(1),
+    result.rPeaks.length,
+    result.hrvTimeDomain.meanRR.toFixed(1),
+    result.hrvTimeDomain.sdnn.toFixed(1),
+    result.hrvTimeDomain.rmssd.toFixed(1),
+    result.hrvTimeDomain.pnn50.toFixed(1),
+    result.hrvFrequencyDomain.totalPower.toFixed(1),
+    result.hrvFrequencyDomain.lf.toFixed(1),
+    result.hrvFrequencyDomain.hf.toFixed(1),
+    result.hrvFrequencyDomain.lfHfRatio.toFixed(2),
+    result.waveformMeasurements.prInterval.toFixed(1),
+    result.waveformMeasurements.qrsDuration.toFixed(1),
+    result.waveformMeasurements.qtInterval.toFixed(1),
+    result.waveformMeasurements.qtc.toFixed(1),
+    csvEscape(getRhythmLabel(result.rhythmClassification.type)),
+    result.rhythmClassification.confidence.toFixed(2),
+    csvEscape(summarizeSegments(result.rhythmClassification.segments, 250)),
+    csvEscape(detectAnomalies(result)),
   ]);
-  
+
+  return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+}
+
+export function exportBatchDetailCSV(results: Array<{ fileName: string; result: AnalysisResult; error?: string }>): string {
+  const lines: string[] = [];
+
+  lines.push('=== 数据集汇总 ===');
+  lines.push([
+    '文件名', '状态', '心率(bpm)', '总体心律', '置信度',
+    'SDNN(ms)', 'QRS(ms)', 'QTc(ms)', '分段数', '异常标记', '错误信息',
+  ].join(','));
+  results.forEach(({ fileName, result, error }) => {
+    if (error) {
+      lines.push([csvEscape(fileName), 'error', '', '', '', '', '', '', '', '', csvEscape(error)].join(','));
+    } else if (result) {
+      lines.push([
+        csvEscape(fileName),
+        'completed',
+        result.heartRate.toFixed(1),
+        csvEscape(getRhythmLabel(result.rhythmClassification.type)),
+        result.rhythmClassification.confidence.toFixed(2),
+        result.hrvTimeDomain.sdnn.toFixed(1),
+        result.waveformMeasurements.qrsDuration.toFixed(1),
+        result.waveformMeasurements.qtc.toFixed(1),
+        result.rhythmClassification.segments.length,
+        csvEscape(detectAnomalies(result)),
+        '',
+      ].join(','));
+    }
+  });
+  lines.push('');
+  lines.push('');
+
+  lines.push('=== 各文件节律分段明细 ===');
+  lines.push([
+    '文件名', '分段序号', '起始样本', '结束样本',
+    '分段类型', '类型编码', '心搏数',
+  ].join(','));
+  results.forEach(({ fileName, result }) => {
+    if (!result) return;
+    result.rhythmClassification.segments.forEach((seg, idx) => {
+      lines.push([
+        csvEscape(fileName),
+        idx + 1,
+        seg.startIndex,
+        seg.endIndex,
+        csvEscape(getRhythmLabel(seg.type)),
+        seg.type,
+        seg.endIndex - seg.startIndex + 1,
+      ].join(','));
+    });
+  });
+
+  return lines.join('\n');
+}
+
+export function exportLeadComparisonCSV(signal: ECGSignal, leadResults: Array<{ leadIndex: number; leadName: string; result: AnalysisResult }>): string {
+  const headers = [
+    '导联', '心率(bpm)', 'R波数', 'SDNN(ms)', 'RMSSD(ms)', 'LF/HF',
+    'QRS(ms)', 'QTc(ms)', '总体心律', '置信度', '分段摘要',
+  ];
+  const rows = leadResults.map(({ leadName, result }) => [
+    csvEscape(leadName),
+    result.heartRate.toFixed(1),
+    result.rPeaks.length,
+    result.hrvTimeDomain.sdnn.toFixed(1),
+    result.hrvTimeDomain.rmssd.toFixed(1),
+    result.hrvFrequencyDomain.lfHfRatio.toFixed(2),
+    result.waveformMeasurements.qrsDuration.toFixed(1),
+    result.waveformMeasurements.qtc.toFixed(1),
+    csvEscape(getRhythmLabel(result.rhythmClassification.type)),
+    result.rhythmClassification.confidence.toFixed(2),
+    csvEscape(summarizeSegments(result.rhythmClassification.segments, signal.sampleRate)),
+  ]);
   return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
 }

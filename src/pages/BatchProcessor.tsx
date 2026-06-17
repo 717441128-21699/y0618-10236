@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { useECGStore } from '@/store/useECGStore';
-import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2 } from 'lucide-react';
-import { exportSummaryCSV } from '@/utils/fileIO/parsers';
+import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2, FileSpreadsheet, FileJson, ChevronDown } from 'lucide-react';
+import { exportSummaryCSV, exportBatchDetailCSV, exportAnalysisCSV } from '@/utils/fileIO/parsers';
 import { getRhythmLabel, getRhythmColor } from '@/utils/signal/rhythmClassifier';
 import { Link } from 'react-router-dom';
 
 export default function BatchProcessor() {
-  const { batchResults, addBatchFiles, processBatch, clearBatch } = useECGStore();
+  const { batchResults, addBatchFiles, processBatch, clearBatch, batchFiles } = useECGStore();
   const [isProcessing, setIsProcessing] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [expandedRow, setExpandedRow] = useState<string | null>(null);
 
   const handleFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -21,7 +23,7 @@ export default function BatchProcessor() {
     setIsProcessing(false);
   };
 
-  const handleExportCSV = () => {
+  const handleExportSummaryCSV = () => {
     const completed = batchResults.filter(b => b.status === 'completed' && b.result);
     if (completed.length === 0) return;
     const csv = exportSummaryCSV(completed.map(b => ({ fileName: b.fileName, result: b.result! })));
@@ -32,6 +34,47 @@ export default function BatchProcessor() {
     a.download = 'ecg_batch_summary.csv';
     a.click();
     URL.revokeObjectURL(url);
+    setShowExportMenu(false);
+  };
+
+  const handleExportDetailCSV = () => {
+    if (batchResults.length === 0) return;
+    const csv = exportBatchDetailCSV(batchResults.map(b => ({
+      fileName: b.fileName,
+      result: b.result!,
+      error: b.error,
+    })));
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ecg_batch_detail_report.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExportMenu(false);
+  };
+
+  const handleExportPerFileCSV = () => {
+    const completed = batchResults.filter(b => b.status === 'completed' && b.result);
+    if (completed.length === 0) return;
+    completed.forEach((b) => {
+      const csv = exportAnalysisCSV({
+        id: b.id,
+        fileName: b.fileName,
+        sampleRate: 250,
+        duration: b.result ? (b.result.rPeaks.length > 0 ? (b.result.rPeaks[b.result.rPeaks.length - 1] / 250) : 0) : 0,
+        leads: [{ name: 'I', samples: new Float32Array(0) }],
+        createdAt: Date.now(),
+      }, b.result!, 'I');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = b.fileName.replace(/\.[^.]+$/, '') + '_analysis.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    setShowExportMenu(false);
   };
 
   const completedCount = batchResults.filter(b => b.status === 'completed').length;
@@ -116,12 +159,42 @@ export default function BatchProcessor() {
                   {isProcessing ? '处理中...' : '开始批量分析'}
                 </button>
                 {completedCount > 0 && (
-                  <button
-                    onClick={handleExportCSV}
-                    className="ecg-btn-secondary flex items-center gap-1.5 text-xs"
-                  >
-                    <Download size={14} /> 导出CSV
-                  </button>
+                  <div className="relative">
+                    <button
+                      onClick={() => setShowExportMenu(!showExportMenu)}
+                      className="ecg-btn-secondary flex items-center gap-1.5 text-xs"
+                    >
+                      <Download size={14} /> 导出报告 <ChevronDown size={12} />
+                    </button>
+                    {showExportMenu && (
+                      <>
+                        <div className="fixed inset-0 z-10" onClick={() => setShowExportMenu(false)} />
+                        <div className="absolute right-0 mt-2 w-64 ecg-card z-20 py-1 overflow-hidden">
+                          <button
+                            onClick={handleExportSummaryCSV}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-ecg-cyan transition"
+                          >
+                            <FileSpreadsheet size={14} />
+                            汇总CSV（关键指标+分段摘要+异常）
+                          </button>
+                          <button
+                            onClick={handleExportDetailCSV}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-violet-400 transition"
+                          >
+                            <FileSpreadsheet size={14} />
+                            研究报告CSV（汇总+全部分段明细）
+                          </button>
+                          <button
+                            onClick={handleExportPerFileCSV}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-emerald-400 transition"
+                          >
+                            <FileJson size={14} />
+                            逐文件CSV（每个文件单独导出）
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 )}
                 <button
                   onClick={clearBatch}
@@ -165,66 +238,100 @@ export default function BatchProcessor() {
                   </thead>
                   <tbody>
                     {batchResults.map((item) => (
-                      <tr key={item.id} className="border-t border-ecg-border/30 hover:bg-ecg-bg/40">
-                        <td className="py-3 px-4">{statusIcon(item.status)}</td>
-                        <td className="py-3 px-4 font-mono text-slate-300">
-                          <div className="max-w-[320px] truncate">{item.fileName}</div>
-                          {item.status === 'error' && item.error && (
-                            <div className="text-[10px] text-rose-400 mt-0.5">错误: {item.error}</div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-rose-400">{item.result.heartRate.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-violet-400">{item.result.hrvTimeDomain.sdnn.toFixed(1)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-amber-400">{item.result.hrvTimeDomain.rmssd.toFixed(1)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-cyan-400">{item.result.hrvFrequencyDomain.lfHfRatio.toFixed(2)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-emerald-400">{item.result.waveformMeasurements.qrsDuration.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4 font-mono">
-                          {item.result ? <span className="text-sky-400">{item.result.waveformMeasurements.qtc.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
-                        </td>
-                        <td className="py-3 px-4">
-                          {item.result ? (
-                            <span 
-                              className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium"
-                              style={{ 
-                                backgroundColor: getRhythmColor(item.result.rhythmClassification.type) + '22',
-                                color: getRhythmColor(item.result.rhythmClassification.type)
-                              }}
-                            >
-                              {getRhythmLabel(item.result.rhythmClassification.type)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">--</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 bg-ecg-border/50 rounded-full overflow-hidden">
-                              <div 
-                                className="h-full rounded-full transition-all duration-500"
-                                style={{ 
-                                  width: `${item.progress}%`,
-                                  background: item.status === 'error' 
-                                    ? '#EF4444' 
-                                    : item.status === 'completed' 
-                                    ? '#10B981' 
-                                    : 'linear-gradient(90deg, #06B6D4, #A855F7)'
-                                }}
-                              />
+                      <>
+                        <tr key={item.id} className="border-t border-ecg-border/30 hover:bg-ecg-bg/40 cursor-pointer"
+                            onClick={() => item.result && setExpandedRow(expandedRow === item.id ? null : item.id)}>
+                          <td className="py-3 px-4">{statusIcon(item.status)}</td>
+                          <td className="py-3 px-4 font-mono text-slate-300">
+                            <div className="flex items-center gap-2">
+                              {item.result && (
+                                <ChevronDown size={12} className={`text-slate-500 transition-transform ${expandedRow === item.id ? 'rotate-180' : ''}`} />
+                              )}
+                              <div className="max-w-[300px] truncate">{item.fileName}</div>
                             </div>
-                            <span className="text-[10px] text-slate-500 font-mono w-8 text-right">{item.progress}%</span>
-                          </div>
-                        </td>
-                      </tr>
+                            {item.status === 'error' && item.error && (
+                              <div className="text-[10px] text-rose-400 mt-0.5">错误: {item.error}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-rose-400">{item.result.heartRate.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-violet-400">{item.result.hrvTimeDomain.sdnn.toFixed(1)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-amber-400">{item.result.hrvTimeDomain.rmssd.toFixed(1)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-cyan-400">{item.result.hrvFrequencyDomain.lfHfRatio.toFixed(2)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-emerald-400">{item.result.waveformMeasurements.qrsDuration.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4 font-mono">
+                            {item.result ? <span className="text-sky-400">{item.result.waveformMeasurements.qtc.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
+                          </td>
+                          <td className="py-3 px-4">
+                            {item.result ? (
+                              <span 
+                                className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium"
+                                style={{ 
+                                  backgroundColor: getRhythmColor(item.result.rhythmClassification.type) + '22',
+                                  color: getRhythmColor(item.result.rhythmClassification.type)
+                                }}
+                              >
+                                {getRhythmLabel(item.result.rhythmClassification.type)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-600">--</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2">
+                              <div className="flex-1 h-1.5 bg-ecg-border/50 rounded-full overflow-hidden">
+                                <div 
+                                  className="h-full rounded-full transition-all duration-500"
+                                  style={{ 
+                                    width: `${item.progress}%`,
+                                    background: item.status === 'error' 
+                                      ? '#EF4444' 
+                                      : item.status === 'completed' 
+                                      ? '#10B981' 
+                                      : 'linear-gradient(90deg, #06B6D4, #A855F7)'
+                                  }}
+                                />
+                              </div>
+                              <span className="text-[10px] text-slate-500 font-mono w-8 text-right">{item.progress}%</span>
+                            </div>
+                          </td>
+                        </tr>
+                        {expandedRow === item.id && item.result && (
+                          <tr className="border-t border-ecg-border/20 bg-ecg-bg/30">
+                            <td colSpan={10} className="py-3 px-10">
+                              <div className="text-[11px] text-slate-400 mb-2 font-semibold">节律分段明细（{item.result.rhythmClassification.segments.length}段）</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {item.result.rhythmClassification.segments.map((seg, idx) => (
+                                  <span 
+                                    key={idx}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium"
+                                    style={{ 
+                                      backgroundColor: getRhythmColor(seg.type) + '18',
+                                      color: getRhythmColor(seg.type),
+                                      border: `1px solid ${getRhythmColor(seg.type)}40`
+                                    }}
+                                  >
+                                    #{idx + 1}
+                                    {getRhythmLabel(seg.type)}
+                                    <span className="text-slate-500 ml-0.5 font-mono">
+                                      [{seg.startIndex}-{seg.endIndex}]
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </>
                     ))}
                   </tbody>
                 </table>

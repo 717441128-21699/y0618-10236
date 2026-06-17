@@ -3,6 +3,7 @@ import SignalImport from '@/components/ecg/SignalImport';
 import ECGWaveformCanvas from '@/components/ecg/ECGWaveformCanvas';
 import WaveformControls from '@/components/ecg/WaveformControls';
 import WaveformOverlay from '@/components/ecg/WaveformOverlay';
+import LeadComparisonPanel from '@/components/ecg/LeadComparisonPanel';
 import HRVTimeCards from '@/components/hrv/HRVTimeCards';
 import HRVFrequencyChart from '@/components/hrv/HRVFrequencyChart';
 import PoincarePlot from '@/components/hrv/PoincarePlot';
@@ -12,7 +13,7 @@ import AnnotationTable from '@/components/rhythm/AnnotationTable';
 import { Activity, Layers, Gauge } from 'lucide-react';
 
 export default function Analyzer() {
-  const { currentSignal, isAnalyzing } = useECGStore();
+  const { currentSignal, isAnalyzing, showLeadComparison } = useECGStore();
 
   return (
     <div className="h-full flex flex-col bg-ecg-bg">
@@ -49,7 +50,8 @@ export default function Analyzer() {
 
             <div className="col-span-12 xl:col-span-7 flex flex-col gap-3 overflow-hidden">
               <WaveformControls />
-              <div className="flex-1 min-h-0 relative">
+              {showLeadComparison && <LeadComparisonPanel />}
+              <div className={`flex-1 min-h-0 relative ${showLeadComparison ? '' : ''}`}>
                 <ECGWaveformCanvas />
               </div>
               <div className="grid grid-cols-2 gap-3">

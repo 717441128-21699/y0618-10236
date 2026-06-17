@@ -3,6 +3,12 @@ import type { ECGSignal, AnalysisResult, BatchFileResult, ViewRange, RhythmSegme
 import { analyzeSignal } from '@/utils/signal/analyze';
 import { generateSyntheticECG, generateIrregularECG } from '@/utils/signal/syntheticData';
 
+export interface LeadCompareResult {
+  leadIndex: number;
+  leadName: string;
+  result: AnalysisResult;
+}
+
 interface ECGState {
   currentSignal: ECGSignal | null;
   currentResult: AnalysisResult | null;
@@ -15,6 +21,9 @@ interface ECGState {
   batchResults: BatchFileResult[];
   batchFiles: Map<string, File>;
   cursorPosition: number | null;
+  leadCompareResults: LeadCompareResult[];
+  isComparingLeads: boolean;
+  showLeadComparison: boolean;
 
   setSignal: (signal: ECGSignal) => void;
   setLead: (index: number) => void;
@@ -30,6 +39,8 @@ interface ECGState {
   clearBatch: () => void;
   loadDemo: (type?: 'normal' | 'tachycardia' | 'bradycardia' | 'irregular') => void;
   clearAll: () => void;
+  runLeadComparison: () => Promise<void>;
+  toggleLeadComparison: () => void;
 }
 
 export const useECGStore = create<ECGState>((set, get) => ({
@@ -44,6 +55,9 @@ export const useECGStore = create<ECGState>((set, get) => ({
   batchResults: [],
   batchFiles: new Map(),
   cursorPosition: null,
+  leadCompareResults: [],
+  isComparingLeads: false,
+  showLeadComparison: false,
 
   setSignal: (signal) => {
     const totalSamples = signal.leads[0]?.samples.length || 0;
@@ -246,5 +260,35 @@ export const useECGStore = create<ECGState>((set, get) => ({
     currentResult: null,
     annotations: [],
     error: null,
+    leadCompareResults: [],
+    showLeadComparison: false,
   }),
+
+  runLeadComparison: async () => {
+    const state = get();
+    if (!state.currentSignal) return;
+    set({ isComparingLeads: true });
+    try {
+      const results: LeadCompareResult[] = [];
+      for (let i = 0; i < state.currentSignal.leads.length; i++) {
+        const result = analyzeSignal(state.currentSignal, i);
+        results.push({
+          leadIndex: i,
+          leadName: state.currentSignal.leads[i].name,
+          result,
+        });
+      }
+      set({ leadCompareResults: results });
+    } finally {
+      set({ isComparingLeads: false });
+    }
+  },
+
+  toggleLeadComparison: () => {
+    const state = get();
+    if (!state.showLeadComparison && state.leadCompareResults.length === 0 && state.currentSignal) {
+      state.runLeadComparison();
+    }
+    set({ showLeadComparison: !state.showLeadComparison });
+  },
 }));

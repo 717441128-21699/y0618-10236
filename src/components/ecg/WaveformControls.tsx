@@ -1,13 +1,15 @@
 import { useECGStore } from '@/store/useECGStore';
-import { ZoomIn, ZoomOut, Maximize2, Layers, SkipBack, SkipForward, Download, RefreshCw } from 'lucide-react';
-import { exportAnalysisJSON } from '@/utils/fileIO/parsers';
+import { ZoomIn, ZoomOut, Maximize2, Layers, SkipBack, SkipForward, Download, RefreshCw, FileJson, FileSpreadsheet, ChevronDown, BarChart2 } from 'lucide-react';
+import { exportAnalysisJSON, exportAnalysisCSV } from '@/utils/fileIO/parsers';
+import { useState } from 'react';
 
 export default function WaveformControls() {
   const { 
     currentSignal, currentLeadIndex, setLead, 
     zoomLevel, setZoomLevel, viewRange, setViewRange,
-    isAnalyzing, runAnalysis, clearAll
+    isAnalyzing, runAnalysis, clearAll, showLeadComparison, toggleLeadComparison, isComparingLeads
   } = useECGStore();
+  const [showExportMenu, setShowExportMenu] = useState(false);
 
   if (!currentSignal) return null;
 
@@ -25,8 +27,8 @@ export default function WaveformControls() {
     setViewRange({ startSample: 0, endSample: totalSamples });
   };
 
-  const handleExport = () => {
-    if (!currentSignal || !currentSignal) return;
+  const handleExportJSON = () => {
+    if (!currentSignal) return;
     const result = useECGStore.getState().currentResult;
     if (!result) return;
     const json = exportAnalysisJSON(currentSignal, result);
@@ -37,6 +39,23 @@ export default function WaveformControls() {
     a.download = currentSignal.fileName.replace(/\.[^.]+$/, '') + '_analysis.json';
     a.click();
     URL.revokeObjectURL(url);
+    setShowExportMenu(false);
+  };
+
+  const handleExportCSV = () => {
+    if (!currentSignal) return;
+    const result = useECGStore.getState().currentResult;
+    if (!result) return;
+    const leadName = leads[currentLeadIndex]?.name || 'Unknown';
+    const csv = exportAnalysisCSV(currentSignal, result, leadName);
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = currentSignal.fileName.replace(/\.[^.]+$/, '') + '_' + leadName + '_analysis.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExportMenu(false);
   };
 
   return (
@@ -116,13 +135,52 @@ export default function WaveformControls() {
         重新分析
       </button>
 
-      <button
-        onClick={handleExport}
-        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-ecg-cyan/20 text-ecg-cyan border border-ecg-cyan/30 hover:bg-ecg-cyan/30 transition"
-      >
-        <Download size={14} />
-        导出报告
-      </button>
+      {leads.length >= 2 && (
+        <button
+          onClick={toggleLeadComparison}
+          disabled={isComparingLeads}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border transition disabled:opacity-50 ${
+            showLeadComparison
+              ? 'bg-violet-500/20 text-violet-300 border-violet-500/30 hover:bg-violet-500/30'
+              : 'bg-ecg-bg text-slate-400 border-ecg-border hover:border-violet-500/50 hover:text-violet-300'
+          }`}
+        >
+          <BarChart2 size={14} className={isComparingLeads ? 'animate-spin' : ''} />
+          导联对比
+        </button>
+      )}
+
+      <div className="relative">
+        <button
+          onClick={() => setShowExportMenu(!showExportMenu)}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-ecg-cyan/20 text-ecg-cyan border border-ecg-cyan/30 hover:bg-ecg-cyan/30 transition"
+        >
+          <Download size={14} />
+          导出报告
+          <ChevronDown size={12} />
+        </button>
+        {showExportMenu && (
+          <>
+            <div className="fixed inset-0 z-10" onClick={() => setShowExportMenu(false)} />
+            <div className="absolute right-0 mt-2 w-56 ecg-card z-20 py-1 overflow-hidden">
+              <button
+                onClick={handleExportJSON}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-ecg-cyan transition"
+              >
+                <FileJson size={14} />
+                导出 JSON（完整原始数据）
+              </button>
+              <button
+                onClick={handleExportCSV}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:bg-ecg-bg hover:text-emerald-400 transition"
+              >
+                <FileSpreadsheet size={14} />
+                导出 CSV（指标+分段+RR序列）
+              </button>
+            </div>
+          </>
+        )}
+      </div>
 
       <button
         onClick={clearAll}

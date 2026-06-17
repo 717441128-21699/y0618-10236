@@ -13,6 +13,7 @@ interface ECGState {
   error: string | null;
   annotations: RhythmSegment[];
   batchResults: BatchFileResult[];
+  batchFiles: Map<string, File>;
   cursorPosition: number | null;
 
   setSignal: (signal: ECGSignal) => void;
@@ -41,6 +42,7 @@ export const useECGStore = create<ECGState>((set, get) => ({
   error: null,
   annotations: [],
   batchResults: [],
+  batchFiles: new Map(),
   cursorPosition: null,
 
   setSignal: (signal) => {
@@ -58,7 +60,10 @@ export const useECGStore = create<ECGState>((set, get) => ({
     setTimeout(() => get().runAnalysis(), 50);
   },
 
-  setLead: (index) => set({ currentLeadIndex: index }),
+  setLead: (index) => {
+    set({ currentLeadIndex: index });
+    setTimeout(() => get().runAnalysis(), 0);
+  },
 
   setViewRange: (range) => set({ viewRange: range }),
 
@@ -117,48 +122,90 @@ export const useECGStore = create<ECGState>((set, get) => ({
     });
   },
 
-  updateAnnotations: (annotations) => set({ annotations }),
+  updateAnnotations: (annotations) => {
+    const state = get();
+    if (!state.currentResult) {
+      set({ annotations });
+      return;
+    }
+    const typeCounts: Record<string, number> = {};
+    let maxType = 'normal';
+    let maxCount = 0;
+    for (const seg of annotations) {
+      typeCounts[seg.type] = (typeCounts[seg.type] || 0) + 1;
+      if (typeCounts[seg.type] > maxCount) {
+        maxCount = typeCounts[seg.type];
+        maxType = seg.type;
+      }
+    }
+    const total = annotations.length;
+    const confidence = total > 0 ? maxCount / total : 0.5;
+    set({
+      annotations,
+      currentResult: {
+        ...state.currentResult,
+        rhythmClassification: {
+          ...state.currentResult.rhythmClassification,
+          type: maxType as any,
+          confidence,
+          segments: annotations,
+        },
+      },
+    });
+  },
 
   addBatchFiles: (files) => {
-    const batchFiles: BatchFileResult[] = files.map(f => ({
-      id: 'batch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-      fileName: f.name,
-      status: 'pending',
-      progress: 0,
-    }));
-    (batchFiles as any)._files = files;
-    set({ batchResults: [...get().batchResults, ...batchFiles] });
+    const batchFilesMap = new Map(get().batchFiles);
+    const newBatchResults: BatchFileResult[] = [];
+    
+    for (const file of files) {
+      const id = 'batch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      batchFilesMap.set(id, file);
+      newBatchResults.push({
+        id,
+        fileName: file.name,
+        status: 'pending',
+        progress: 0,
+      });
+    }
+    
+    set({
+      batchResults: [...get().batchResults, ...newBatchResults],
+      batchFiles: batchFilesMap,
+    });
   },
 
   processBatch: async () => {
     const state = get();
-    const { importECGFile } = await import('../utils/fileIO/parsers');
-    const files = (state.batchResults as any)._files || [];
+    const { importECGFile } = await import('@/utils/fileIO/parsers');
     
     for (let i = 0; i < state.batchResults.length; i++) {
       const item = state.batchResults[i];
       if (item.status !== 'pending') continue;
       
+      const currentState = get();
       set({
-        batchResults: state.batchResults.map((b, idx) =>
+        batchResults: currentState.batchResults.map((b, idx) =>
           idx === i ? { ...b, status: 'processing' as const, progress: 10 } : b
         ),
       });
 
       try {
-        const file = files[i];
-        let signal: ECGSignal;
-        if (file) {
-          signal = await importECGFile(file, 250);
-        } else {
-          signal = generateSyntheticECG(30, 250, 60 + Math.random() * 40);
+        const file = currentState.batchFiles.get(item.id);
+        if (!file) {
+          throw new Error('文件不存在或已失效');
         }
+        
+        const signal = await importECGFile(file, 250);
+        
         set({
           batchResults: get().batchResults.map((b, idx) =>
             idx === i ? { ...b, progress: 50 } : b
           ),
         });
+        
         const result = analyzeSignal(signal, 0);
+        
         set({
           batchResults: get().batchResults.map((b, idx) =>
             idx === i ? { ...b, status: 'completed' as const, progress: 100, result } : b
@@ -167,14 +214,14 @@ export const useECGStore = create<ECGState>((set, get) => ({
       } catch (err: any) {
         set({
           batchResults: get().batchResults.map((b, idx) =>
-            idx === i ? { ...b, status: 'error' as const, error: err.message } : b
+            idx === i ? { ...b, status: 'error' as const, error: err.message || '处理失败' } : b
           ),
         });
       }
     }
   },
 
-  clearBatch: () => set({ batchResults: [] }),
+  clearBatch: () => set({ batchResults: [], batchFiles: new Map() }),
 
   loadDemo: (type = 'normal') => {
     let signal: ECGSignal;

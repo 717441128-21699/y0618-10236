@@ -1,10 +1,8 @@
 import { useState } from 'react';
-import { useECGStore } from '../store/useECGStore';
+import { useECGStore } from '@/store/useECGStore';
 import { Activity, Layers, Upload, Play, Trash2, Download, FileText, CheckCircle, AlertTriangle, Clock, Loader2 } from 'lucide-react';
-import { exportSummaryCSV } from '../utils/fileIO/parsers';
-import { generateSyntheticECG } from '../utils/signal/syntheticData';
-import { analyzeSignal } from '../utils/signal/analyze';
-import { getRhythmLabel, getRhythmColor } from '../utils/signal/rhythmClassifier';
+import { exportSummaryCSV } from '@/utils/fileIO/parsers';
+import { getRhythmLabel, getRhythmColor } from '@/utils/signal/rhythmClassifier';
 import { Link } from 'react-router-dom';
 
 export default function BatchProcessor() {
@@ -19,30 +17,6 @@ export default function BatchProcessor() {
 
   const handleProcess = async () => {
     setIsProcessing(true);
-    const results: any[] = [];
-    
-    for (let i = 0; i < 8; i++) {
-      const types = [65, 75, 85, 95, 110, 55, 72, 88];
-      const signal = generateSyntheticECG(30, 250, types[i], 0.02 + Math.random() * 0.03);
-      const id = 'synth-' + i;
-      
-      const existing = batchResults.find(b => b.fileName.includes(`demo_${i}`));
-      if (!existing) {
-        const result = analyzeSignal(signal, 0);
-        results.push({
-          id,
-          fileName: `demo_${i}_${types[i]}bpm.csv`,
-          status: 'completed' as const,
-          progress: 100,
-          result,
-        });
-      }
-    }
-
-    if (results.length > 0 && batchResults.length === 0) {
-      useECGStore.setState({ batchResults: results });
-    }
-
     await processBatch();
     setIsProcessing(false);
   };
@@ -61,8 +35,12 @@ export default function BatchProcessor() {
   };
 
   const completedCount = batchResults.filter(b => b.status === 'completed').length;
-  const avgHR = batchResults.filter(b => b.result).reduce((s, b) => s + (b.result?.heartRate || 0), 0) / Math.max(1, completedCount);
-  const avgSDNN = batchResults.filter(b => b.result).reduce((s, b) => s + (b.result?.hrvTimeDomain.sdnn || 0), 0) / Math.max(1, completedCount);
+  const avgHR = completedCount > 0
+    ? batchResults.filter(b => b.result).reduce((s, b) => s + (b.result?.heartRate || 0), 0) / completedCount
+    : 0;
+  const avgSDNN = completedCount > 0
+    ? batchResults.filter(b => b.result).reduce((s, b) => s + (b.result?.hrvTimeDomain.sdnn || 0), 0) / completedCount
+    : 0;
 
   const statusIcon = (status: string) => {
     switch (status) {
@@ -72,6 +50,8 @@ export default function BatchProcessor() {
       default: return <Clock size={16} className="text-slate-500" />;
     }
   };
+
+  const hasPending = batchResults.some(b => b.status === 'pending');
 
   return (
     <div className="h-full flex flex-col bg-ecg-bg overflow-hidden">
@@ -103,15 +83,19 @@ export default function BatchProcessor() {
             </div>
             <div className="ecg-card p-4 border-l-4 border-l-rose-500">
               <div className="text-xs text-slate-400 mb-1">平均心率</div>
-              <div className="text-3xl font-bold font-mono text-rose-400">{avgHR.toFixed(1)}<span className="text-base ml-1">bpm</span></div>
+              <div className="text-3xl font-bold font-mono text-rose-400">
+                {avgHR.toFixed(1)}<span className="text-base ml-1">bpm</span>
+              </div>
             </div>
             <div className="ecg-card p-4 border-l-4 border-l-violet-500">
               <div className="text-xs text-slate-400 mb-1">平均 SDNN</div>
-              <div className="text-3xl font-bold font-mono text-violet-400">{avgSDNN.toFixed(1)}<span className="text-base ml-1">ms</span></div>
+              <div className="text-3xl font-bold font-mono text-violet-400">
+                {avgSDNN.toFixed(1)}<span className="text-base ml-1">ms</span>
+              </div>
             </div>
           </div>
 
-          <div className="ecg-card p-5">
+          <div className="ecg-card p-5 flex-1 flex flex-col min-h-0">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
                 <Upload size={16} className="text-ecg-cyan" />
@@ -125,13 +109,13 @@ export default function BatchProcessor() {
                 </label>
                 <button
                   onClick={handleProcess}
-                  disabled={isProcessing || batchResults.length === 0}
+                  disabled={isProcessing || !hasPending}
                   className="ecg-btn-primary flex items-center gap-1.5 text-xs disabled:opacity-50"
                 >
                   <Play size={14} />
                   {isProcessing ? '处理中...' : '开始批量分析'}
                 </button>
-                {batchResults.filter(b => b.status === 'completed').length > 0 && (
+                {completedCount > 0 && (
                   <button
                     onClick={handleExportCSV}
                     className="ecg-btn-secondary flex items-center gap-1.5 text-xs"
@@ -150,35 +134,45 @@ export default function BatchProcessor() {
             </div>
 
             {batchResults.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="flex-1 flex flex-col items-center justify-center text-center">
                 <div className="w-16 h-16 rounded-2xl bg-ecg-border/30 flex items-center justify-center mb-4">
                   <FileText size={32} className="text-slate-500" />
                 </div>
                 <p className="text-slate-400 mb-1">暂无处理任务</p>
-                <p className="text-xs text-slate-600 mb-4">添加ECG文件或点击"开始批量分析"加载演示数据</p>
+                <p className="text-xs text-slate-600 mb-4">点击"添加文件"上传ECG文件开始批量分析</p>
+                <label className="ecg-btn-primary flex items-center gap-1.5 cursor-pointer text-sm px-5 py-2.5">
+                  <Upload size={16} />
+                  选择ECG文件
+                  <input type="file" multiple accept=".csv,.txt,.dat" className="hidden" onChange={handleFiles} />
+                </label>
               </div>
             ) : (
-              <div className="overflow-auto max-h-[calc(100vh-380px)] rounded-lg border border-ecg-border/30">
+              <div className="flex-1 overflow-auto rounded-lg border border-ecg-border/30">
                 <table className="w-full text-xs">
                   <thead className="bg-ecg-bg/80 sticky top-0 z-10 backdrop-blur">
                     <tr className="text-slate-400 text-left">
-                      <th className="py-3 px-4">状态</th>
+                      <th className="py-3 px-4 w-12">状态</th>
                       <th className="py-3 px-4">文件名</th>
-                      <th className="py-3 px-4">心率</th>
-                      <th className="py-3 px-4">SDNN</th>
-                      <th className="py-3 px-4">RMSSD</th>
-                      <th className="py-3 px-4">LF/HF</th>
-                      <th className="py-3 px-4">QRS</th>
-                      <th className="py-3 px-4">QTc</th>
-                      <th className="py-3 px-4">心律类型</th>
-                      <th className="py-3 px-4 w-32">进度</th>
+                      <th className="py-3 px-4 w-20">心率</th>
+                      <th className="py-3 px-4 w-24">SDNN</th>
+                      <th className="py-3 px-4 w-24">RMSSD</th>
+                      <th className="py-3 px-4 w-20">LF/HF</th>
+                      <th className="py-3 px-4 w-20">QRS</th>
+                      <th className="py-3 px-4 w-20">QTc</th>
+                      <th className="py-3 px-4 w-28">心律类型</th>
+                      <th className="py-3 px-4 w-36">进度</th>
                     </tr>
                   </thead>
                   <tbody>
                     {batchResults.map((item) => (
                       <tr key={item.id} className="border-t border-ecg-border/30 hover:bg-ecg-bg/40">
                         <td className="py-3 px-4">{statusIcon(item.status)}</td>
-                        <td className="py-3 px-4 font-mono text-slate-300 max-w-[220px] truncate">{item.fileName}</td>
+                        <td className="py-3 px-4 font-mono text-slate-300">
+                          <div className="max-w-[320px] truncate">{item.fileName}</div>
+                          {item.status === 'error' && item.error && (
+                            <div className="text-[10px] text-rose-400 mt-0.5">错误: {item.error}</div>
+                          )}
+                        </td>
                         <td className="py-3 px-4 font-mono">
                           {item.result ? <span className="text-rose-400">{item.result.heartRate.toFixed(0)}</span> : <span className="text-slate-600">--</span>}
                         </td>
